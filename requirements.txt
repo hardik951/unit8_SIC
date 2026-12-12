@@ -4,4 +4,4 @@ python-multipart
 pillow
 numpy
 scipy
-tensorflow-cpu==2.21.0
+tensorflow-cpu==2.22.0
