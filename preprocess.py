@@ -79,7 +79,37 @@ def _otsu(gray: np.ndarray) -> int:
             best, thr = var, t
     return thr
 
+# ───────────── Grain measurement: lengths of every grain, for % broken ─────────────
+def measure_grains(image: Image.Image) -> list:
+    """Return the length (in pixels) of every grain-sized blob in the photo."""
+    gray = np.array(image.convert('L'))
+    mask = gray > _otsu(gray)
+    border = np.concatenate([mask[0, :], mask[-1, :], mask[:, 0], mask[:, -1]])
+    if border.mean() > 0.5:                      # background is the bright part -> flip
+        mask = ~mask
+    mask = ndimage.binary_fill_holes(mask)
+    labels, n = ndimage.label(mask)
+    if n == 0:
+        return []
 
+    areas = ndimage.sum(mask, labels, index=np.arange(1, n + 1))
+    big = areas[areas > 30]
+    if len(big) == 0:
+        return []
+    ref_area = np.percentile(big, 75)            # size of a typical whole grain
+
+    lengths = []
+    for lab, area in enumerate(areas, start=1):
+        # skip specks, and clumps of touching grains
+        if area < 0.15 * ref_area or area > 1.8 * ref_area:
+            continue
+        ys, xs = np.nonzero(labels == lab)
+        cov = np.cov(np.stack([xs, ys]).astype('float64'))
+        longest_var = np.linalg.eigvalsh(cov)[-1]        # variance along the long axis
+        lengths.append(4 * np.sqrt(max(longest_var, 0)))  # length of the grain's long axis
+    return lengths
+
+    
 def extract_grains(image: Image.Image, size: int = 64) -> np.ndarray:
     """Find single grains in a photo -> (N, 64, 64, 3) crops on black. No /255."""
     rgb = np.array(image.convert('RGB'))
