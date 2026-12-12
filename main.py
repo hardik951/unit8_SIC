@@ -32,9 +32,17 @@ GRADE_LABELS = {g[1]: g[2] for g in GRADES}
 
 app = FastAPI(title="Rice Classifier")
 
+# Allowed websites: local dev + your deployed frontend.
+# On Render, set the environment variable FRONTEND_URL to your Vercel address,
+# e.g. https://grainsight.vercel.app  (no trailing slash)
+FRONTEND_URL = os.environ.get("FRONTEND_URL")
+origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+if FRONTEND_URL:
+    origins.append(FRONTEND_URL.rstrip("/"))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
