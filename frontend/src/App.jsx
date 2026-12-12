@@ -15,6 +15,9 @@ const GRADE_SCALE = [
 const SCALE_MAX = 50
 const GRADE_COLORS = { A: '#1f5a3f', B: '#5f8a4f', C: '#c58b2e', D: '#a8493d' }
 
+const VERDICT_COLORS = { full: '#1f5a3f', mixed: '#c58b2e', broken: '#a8493d' }
+const VERDICT_TEXT = { full: 'Full', mixed: 'Mixed', broken: 'Broken' }
+
 // decorative grains for the hero panel (x, y, rotation)
 const GRAINS = [
   [70, 60, -28], [150, 40, 14], [235, 70, -12], [320, 48, 30],
@@ -171,13 +174,13 @@ function Modules({ onOpen }) {
             </div>
             <h3>Variety Identification</h3>
             <p>
-              Isolates individual grains in the photograph and classifies each one, then
-              combines them into a single answer with a confidence score.
+              Looks at every grain in the photograph, labels it whole or broken, and reports the
+              share of each, with a Full, Mixed or Broken verdict and an A to D grade.
             </p>
             <ul className="checks">
-              <li>Identified variety with confidence</li>
-              <li>Score for every supported variety</li>
-              <li>Number of grains analysed</li>
+              <li>Full, Mixed or Broken verdict</li>
+              <li>Share of whole and broken grains</li>
+              <li>Quality grade, A to D</li>
             </ul>
             <div className="chips">
               {SUPPORTED_VARIETIES.map((v) => <span key={v}>{v}</span>)}
@@ -261,21 +264,44 @@ function VarietyView({ r }) {
 }
 
 function QualityView({ r }) {
-  const color = GRADE_COLORS[r.grade] || '#6b7468'
+  const gradeColor = GRADE_COLORS[r.grade] || '#6b7468'
   const measured = r.percent_broken !== null && r.percent_broken !== undefined
-  const marker = measured ? Math.min(r.percent_broken, SCALE_MAX) / SCALE_MAX * 100 : null
-  const qTier = confidenceTier(r.quality_confidence)
+  const marker = measured ? (Math.min(r.percent_broken, SCALE_MAX) / SCALE_MAX) * 100 : null
+  const hasCounts = r.grains_assessed > 0
+  const counts = { full: r.grains_full, mixed: r.grains_mixed, broken: r.grains_broken }
+  const order = ['full', 'mixed', 'broken']
 
   return (
     <div className="result-body">
-      <div className="result-kicker">Quality grade</div>
-      <div className="grade-line">
-        <div className="grade-badge" style={{ background: color }}>{r.grade}</div>
-        <div>
-          <div className="result-title">{r.grade_label} quality</div>
-          <span className={`tag ${r.grade_source === 'measured' ? 'tag-measured' : 'tag-estimated'}`}>
-            {r.grade_source === 'measured' ? 'Measured from grain lengths' : 'Rough estimate'}
+      <div className="result-kicker">Sample quality</div>
+      <div className="result-title" style={{ color: VERDICT_COLORS[r.quality] }}>
+        {VERDICT_TEXT[r.quality] || r.quality}
+      </div>
+      <div className="muted" style={{ marginBottom: 14 }}>
+        {hasCounts ? `${r.grains_assessed} grains assessed` : 'Judged from the whole photo'}
+        {r.grade_source === 'estimated' && ' · few grains found, treat as a rough result'}
+      </div>
+
+      <div className="split">
+        {order.map((k) => (
+          <div key={k} className="split-seg"
+               style={{ width: `${(r.quality_scores[k] || 0) * 100}%`, background: VERDICT_COLORS[k] }} />
+        ))}
+      </div>
+      <div className="split-legend">
+        {order.map((k) => (
+          <span key={k}>
+            <i style={{ background: VERDICT_COLORS[k] }} />
+            {VERDICT_TEXT[k]} {hasCounts ? `${counts[k]} · ` : ''}{pct(r.quality_scores[k] || 0)}
           </span>
+        ))}
+      </div>
+
+      <div className="grade-row">
+        <div className="grade-chip" style={{ background: gradeColor }}>{r.grade}</div>
+        <div>
+          <strong>{r.grade_label} grade</strong>
+          {measured && <span className="muted"> · {r.percent_broken}% broken grains</span>}
         </div>
       </div>
 
@@ -303,15 +329,8 @@ function QualityView({ r }) {
         </div>
       )}
 
-      <div className="label block-label">Quality model verdict</div>
-      <div className="verdict-line">
-        <strong className="cap">{r.quality}</strong>
-        <span className={`tier ${qTier.cls}`}>{qTier.text} · {pct(r.quality_confidence)}</span>
-      </div>
-      <Bars scores={r.quality_scores} highlight={r.quality} />
-
       {r.low_confidence && (
-        <div className="note">
+        <div className="note" style={{ marginTop: 16 }}>
           One of the models is not very sure about this photo. Try a closer shot on a plain background.
         </div>
       )}

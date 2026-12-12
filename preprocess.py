@@ -109,7 +109,7 @@ def measure_grains(image: Image.Image) -> list:
         lengths.append(4 * np.sqrt(max(longest_var, 0)))  # length of the grain's long axis
     return lengths
 
-    
+
 def extract_grains(image: Image.Image, size: int = 64) -> np.ndarray:
     """Find single grains in a photo -> (N, 64, 64, 3) crops on black. No /255."""
     rgb = np.array(image.convert('RGB'))
@@ -149,4 +149,57 @@ def extract_grains(image: Image.Image, size: int = 64) -> np.ndarray:
 
     if not crops:
         return np.zeros((0, size, size, 3), dtype='float32')
+    return np.array(crops)
+
+# ───────────── Quality: cut out every grain (whole or broken) for the quality model ─────────────
+def crop_grains_for_quality(image: Image.Image, size: int = 128,
+                            keep_scale: bool = True, max_grains: int = 300) -> np.ndarray:
+    """Cut every grain out of the photo onto a black square.
+    Returns (N, size, size, 3). No /255 (the model rescales inside)."""
+    rgb = np.array(image.convert('RGB'))
+    gray = np.array(image.convert('L'))
+
+    mask = gray > _otsu(gray)
+    border = np.concatenate([mask[0, :], mask[-1, :], mask[:, 0], mask[:, -1]])
+    if border.mean() > 0.5:                      # background is the bright part -> flip
+        mask = ~mask
+    mask = ndimage.binary_fill_holes(mask)
+
+    empty = np.zeros((0, size, size, 3), dtype='float32')
+    labels, n = ndimage.label(mask)
+    if n == 0:
+        return empty
+
+    areas = ndimage.sum(mask, labels, index=np.arange(1, n + 1))
+    big = areas[areas > 30]
+    if len(big) == 0:
+        return empty
+    ref = np.percentile(big, 75)                 # size of a typical whole grain
+
+    # keep small pieces too (broken grains), but drop specks and clumps
+    keep = [i + 1 for i, a in enumerate(areas) if 0.12 * ref <= a <= 1.8 * ref]
+    if not keep:
+        return empty
+    if len(keep) > max_grains:                   # spread the pick evenly
+        pick = np.linspace(0, len(keep) - 1, max_grains).astype(int)
+        keep = [keep[i] for i in pick]
+
+    slices = ndimage.find_objects(labels)
+    dims = [max(slices[l - 1][0].stop - slices[l - 1][0].start,
+                slices[l - 1][1].stop - slices[l - 1][1].start) for l in keep]
+    common = int(np.percentile(dims, 90) * 1.15)  # one shared frame size for all grains
+
+    crops = []
+    for lab in keep:
+        sl = slices[lab - 1]
+        m = (labels[sl] == lab)[..., None]
+        grain = (rgb[sl] * m).astype('uint8')     # everything else -> black
+        h, w = grain.shape[:2]
+        # keep_scale=True: same frame for every grain, so a broken piece looks small
+        side = max(common, int(max(h, w) * 1.05)) if keep_scale else int(max(h, w) * 1.1)
+        canvas = np.zeros((side, side, 3), dtype='uint8')
+        y0, x0 = (side - h) // 2, (side - w) // 2
+        canvas[y0:y0 + h, x0:x0 + w] = grain
+        crop = Image.fromarray(canvas).resize((size, size), Image.BILINEAR)
+        crops.append(np.array(crop).astype('float32'))
     return np.array(crops)
