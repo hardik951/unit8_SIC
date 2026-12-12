@@ -1,5 +1,6 @@
 import numpy as np
 from PIL import Image, ImageOps
+from scipy import ndimage
 
 
 # ───────────── v3: Fashion-MNIST model (grayscale 28×28) ─────────────
@@ -36,7 +37,86 @@ def preprocess_image(image: Image.Image) -> np.ndarray:
 # ───────────── v4: Product-images model (color 64×64) ─────────────
 def preprocess_image_v4(image: Image.Image) -> np.ndarray:
     # Must match Colab training EXACTLY: RGB → resize 64×64 → /255
-    img = image.convert('RGB')                         # keep color (3 channels)
-    img = img.resize((64, 64))                         # direct resize, same as training
-    arr = np.array(img).astype('float32') / 255.0      # normalize 0–1
-    return arr.reshape(1, 64, 64, 3)                   # batch of 1
+    img = image.convert('RGB')
+    img = img.resize((64, 64))
+    arr = np.array(img).astype('float32') / 255.0
+    return arr.reshape(1, 64, 64, 3)
+
+
+# ───────────── Rice variety model (color 64×64) ─────────────
+def preprocess_rice(image: Image.Image) -> np.ndarray:
+    # NO /255 here: the rice model has a Rescaling(1/255) layer inside it
+    img = image.convert('RGB')
+    img = img.resize((64, 64), Image.BILINEAR)
+    arr = np.array(img).astype('float32')
+    return arr.reshape(1, 64, 64, 3)
+
+
+# ───────────── Rice quality model (color 128×128) ─────────────
+def preprocess_rice_quality(image: Image.Image) -> np.ndarray:
+    # NO /255 here: the quality model has a Rescaling(1/255) layer inside it
+    img = image.convert('RGB').resize((128, 128), Image.BILINEAR)
+    return np.array(img).astype('float32').reshape(1, 128, 128, 3)
+
+
+# ───────────── Grain finder: photo → single-grain crops for variety model ─────────────
+def _otsu(gray: np.ndarray) -> int:
+    hist, _ = np.histogram(gray, bins=256, range=(0, 256))
+    total = gray.size
+    sum_all = np.dot(np.arange(256), hist)
+    wB, sumB, best, thr = 0, 0.0, 0.0, 0
+    for t in range(256):
+        wB += hist[t]
+        if wB == 0:
+            continue
+        wF = total - wB
+        if wF == 0:
+            break
+        sumB += t * hist[t]
+        mB, mF = sumB / wB, (sum_all - sumB) / wF
+        var = wB * wF * (mB - mF) ** 2
+        if var > best:
+            best, thr = var, t
+    return thr
+
+
+def extract_grains(image: Image.Image, size: int = 64) -> np.ndarray:
+    """Find single grains in a photo -> (N, 64, 64, 3) crops on black. No /255."""
+    rgb = np.array(image.convert('RGB'))
+    gray = np.array(image.convert('L'))
+
+    # 1. Separate grains from background (Otsu threshold)
+    mask = gray > _otsu(gray)
+    border = np.concatenate([mask[0, :], mask[-1, :], mask[:, 0], mask[:, -1]])
+    if border.mean() > 0.5:                 # background is the bright part -> flip
+        mask = ~mask
+    mask = ndimage.binary_fill_holes(mask)
+
+    # 2. Label each connected blob = one grain
+    labels, n = ndimage.label(mask)
+    if n == 0:
+        return np.zeros((0, size, size, 3), dtype='float32')
+
+    # 3. Keep blobs of normal grain size (drops specks and merged clumps)
+    areas = ndimage.sum(mask, labels, index=np.arange(1, n + 1))
+    med = np.median(areas[areas > 30]) if (areas > 30).any() else areas.max()
+    keep = [i + 1 for i, a in enumerate(areas) if 0.4 * med <= a <= 1.8 * med]
+
+    # 4. Crop each grain onto a black square, resize to 64×64
+    slices = ndimage.find_objects(labels)
+    crops = []
+    for lab in keep:
+        sl = slices[lab - 1]
+        m = (labels[sl] == lab)[..., None]
+        grain = (rgb[sl] * m).astype('uint8')       # everything else -> black
+        h, w = grain.shape[:2]
+        side = int(max(h, w) * 1.1)
+        canvas = np.zeros((side, side, 3), dtype='uint8')
+        y0, x0 = (side - h) // 2, (side - w) // 2
+        canvas[y0:y0 + h, x0:x0 + w] = grain
+        crop = Image.fromarray(canvas).resize((size, size), Image.BILINEAR)
+        crops.append(np.array(crop).astype('float32'))
+
+    if not crops:
+        return np.zeros((0, size, size, 3), dtype='float32')
+    return np.array(crops)
